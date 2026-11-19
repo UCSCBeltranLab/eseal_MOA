@@ -326,38 +326,66 @@ processed_data_3day <- metadata_3day %>%
 ##write sensitivity dataframe
 write.csv(processed_data_3day, here("IntermediateData", "MOA_data_pull_3day.csv"), row.names = FALSE, na = "NA")
 
-# Build sensitivity analysis data frame (any possible pup mortality or permanent separation) ---------------
+# Build sensitivity analysis data frame (possible pup mortality or permanent separation) ---------------
 
-# Find any possible permanent separation events where the pup is never subsequently observed with mom
+# 1. Identify terminal absences for each female-season
+##this df will give the sequence of 0s and 1s for each mother to manually inspect a cutoff for pup loss
 possible_separation <- metadata %>%
   filter(date >= birth_date) %>%
   arrange(animalID, season, date) %>%
   group_by(animalID, season) %>%
-  mutate(last_withpup_one = max(which(withpup == 1)),
-         terminal_zero = row_number() > last_withpup_one & withpup == 0,
-         pup_age = as.numeric(date - birth_date)) %>%
-  summarise(n_terminal_zeros = sum(terminal_zero),
-            first_terminal_age = if (any(terminal_zero)) {
-              min(pup_age[terminal_zero], na.rm = TRUE)
+  summarise(sequence = paste0(withpup, collapse = ""),
+            n_terminal_zeros = if (any(withpup == 1)) {
+              n() - max(which(withpup == 1))
               } else {
-                NA_real_},
-    any_terminal_absence = n_terminal_zeros >= 5 &
-      !is.na(first_terminal_age) &
-      first_terminal_age <= 24,
-    .groups = "drop")
+                NA_integer_
+                },
+            .groups = "drop") %>%
+  mutate(possible_permanent_separation = !is.na(n_terminal_zeros) & n_terminal_zeros >= 5) #cutoff based on manual checking of the sequence of 0s and 1s for mothers with possible permanent separation
 
-# Count flagged female-seasons
-table(possible_separation$any_terminal_absence)
+# 2. Identify female-seasons to exclude for possible permanent separation
+exclude_moms <- possible_separation %>%
+  filter(possible_permanent_separation) %>%
+  select(animalID, season)
 
-# Join flags to processed data
-processed_data_sensitivity <- processed_data %>%
-  left_join(possible_separation,
-            by = c("animalID", "season")) %>%
-  mutate(any_terminal_absence = coalesce(any_terminal_absence, FALSE), any_terminal_absence = coalesce(any_terminal_absence, FALSE))
+# View excluded female-seasons
+View(exclude_moms)
 
-# Exclude any terminal absences
-processed_data_no_terminal_separation <- processed_data_sensitivity %>%
-  filter(!any_terminal_absence)
+# 3. Exclude these female-seasons from the MOA dataset
+processed_data_no_mortality <- processed_data %>%
+  anti_join(exclude_moms,
+            by = c("animalID", "season"))
 
-# Save csv
-write.csv(processed_data_no_terminal_separation, here("IntermediateData", "MOA_data_pull_no_terminal_separation.csv"), row.names = FALSE, na = "NA")
+# 5. Export sensitivity dataset
+write.csv(processed_data_no_mortality, here("IntermediateData", "MOA_data_possible_mortality.csv"), row.names = FALSE, na = "NA")
+
+# Build sensitivity analysis data frame (weaning mass measured <= 31 days post-weaning) ---------------
+
+# Determine cutoff based on the 90th percentile
+cutoff_90 <- quantile(model_variables$days_post_wean, probs = 0.9, na.rm = TRUE)
+cutoff_90
+
+# Plot distribution with cutoff
+ggplot(model_variables, aes(x = days_post_wean)) +
+  geom_histogram(binwidth = 1, fill = "blue", color = "white") +
+  geom_vline(xintercept = cutoff_90, color = "red",
+             linetype = "dashed", linewidth = 1) +
+  annotate("text", x = cutoff_90, y = Inf,
+           label = paste0("90th percentile = ", round(cutoff_90, 1)),
+           color = "red", hjust = -0.1, vjust = 1.5) +
+  labs(x = "Days post-weaning",
+       y = "Frequency") +
+  theme_classic()
+
+# 1. Exclude pups weighed 31 or more days after weaning
+processed_data_31day <- processed_data %>%
+  filter(!is.na(days_post_wean),
+         days_post_wean <= 31)
+
+# 2. View number of observations retained
+nrow(processed_data_31day)
+summary(processed_data_31day$days_post_wean)
+
+# 3. Export sensitivity dataset
+write.csv(processed_data_31day, here("IntermediateData", "MOA_data_pull_31day.csv"), row.names = FALSE, na = "NA")
+

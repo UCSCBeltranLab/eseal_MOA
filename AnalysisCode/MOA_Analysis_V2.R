@@ -136,12 +136,13 @@ ggplot(model_variables, aes(x = Wt_wean_corrected)) +
        y = "Count")
 
 #fit linear model
-mod_wean_mass <- lmerTest::lmer(Wt_wean_corrected ~ MOA_proportion + age_cat : age10 + sex_fct + (1 | season_fct) + (1 | animalID_fct),
+mod_wean_mass <- lmerTest::lmer(Wt_wean_corrected ~ MOA_proportion + age + sex_fct + (1 | season_fct) + (1 | animalID_fct),
                                 data = model_variables); summary(mod_wean_mass)
 fixef(mod_wean_mass)["MOA_proportion"] * 0.1
 ranef(mod_wean_mass) #random effect variance for each animalID and season
 simulateResiduals(mod_wean_mass, plot = TRUE) #plot residuals
 check_collinearity(mod_wean_mass) #check predictor VIFs
+confint(mod_wean_mass, method = "Wald")
 
 # Wald 95% CI for the MOA coefficient
 MOA_weanmass_coef_CI <- confint(mod_wean_mass, 
@@ -155,6 +156,31 @@ MOA_weanmass_effect_summary <- tibble(MOA_start = 0.85,
                                       mass_change_kg = fixef(mod_wean_mass)["MOA_proportion"] * 0.10,
                                       CI_lower_kg = MOA_weanmass_coef_CI[1] * 0.10,
                                       CI_upper_kg = MOA_weanmass_coef_CI[2] * 0.10); MOA_weanmass_effect_summary
+
+
+# 1. Create prediction dataset
+newdata <- data.frame(MOA_proportion = c(0.85, 0.95),
+                      age = rep(mean(model_variables$age, na.rm = TRUE), 2),
+                      sex_fct = factor(rep(levels(model_variables$sex_fct)[1], 2), levels = levels(model_variables$sex_fct)))
+
+# 2. Predict weaning mass at each MOA value
+newdata$predicted_mass_kg <- predict(mod_wean_mass,
+                                     newdata = newdata,
+                                     re.form = NA)
+
+# 3. Convert predicted mass to probability of returning
+newdata$prob_return <- plogis(-3.06426257 + 0.01413416 * newdata$predicted_mass_kg)
+
+# 4. Express as percentages
+newdata$prob_return_percent <- 100 * newdata$prob_return
+
+print(newdata)
+
+# 5. Calculate change in probability
+prob_change_pp <- diff(newdata$prob_return_percent)
+
+cat("Change in probability (percentage points):",
+    round(prob_change_pp, 2), "\n")
 
 #### Model 2a: 1996-2025 full dataset model for age ####
 
@@ -170,6 +196,7 @@ mod_age_1996_2025 <- glmer(MOA_proportion ~ age_cat : age10 + (1 | animalID_fct)
                            data = model_variables); summary(mod_age_1996_2025)
 
 ranef(mod_age_1996_2025) #random effect variance for each animalID and season
+confint(mod_age_1996_2025, method = "Wald")
 exp(fixef(mod_age_1996_2025)) #converts fixed-effect log-odds to odds ratios
 resid_age <- simulateResiduals(mod_age_1996_2025, plot = TRUE) #plot residuals
 plotResiduals(resid_age, form = model_variables$age_cat) #age cat residuals
@@ -196,7 +223,7 @@ mod_age_2016_2023 <- glmer(MOA_proportion ~ age + avg_density + n_extreme_both +
                            data = model_variables_2016_2023); summary(mod_age_2016_2023)
 
 ranef(mod_age_2016_2023) #random effect variance for each animalID and season
-confint(mod_age_1996_2025, method = "Wald")
+confint(mod_age_2016_2023, method = "Wald")
 exp(fixef(mod_age_2016_2023)) #converts fixed-effect log-odds to odds ratios
 simulateResiduals(mod_age_2016_2023, plot = TRUE) #plot residuals
 check_collinearity(mod_age_2016_2023) #check predictor VIFs
@@ -235,6 +262,7 @@ mod_exp_2016_2023 <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_extrem
                            data = model_variables_2016_2023); summary(mod_exp_2016_2023) #model summary
 
 ranef(mod_exp_2016_2023) #random effect variance for each animalID and season
+confint(mod_exp_2016_2023, method = "Wald")
 exp(fixef(mod_exp_2016_2023)) #converts fixed-effect log-odds to odds ratios
 simulateResiduals(mod_exp_2016_2023, plot = TRUE) #plot residuals
 check_collinearity(mod_exp_2016_2023) #check predictor VIFs
@@ -1141,8 +1169,8 @@ mod_exp_2016_2023_3day <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_e
 
 # 2) store models
 models_3day <- list("Weaning mass (LMM)" = mod_wean_mass_3day,
-                    "Maternal age, 1996–2025 (breakpoint GLMM)" = mod_age_1996_2025_3day,
-                    "Pupping experience, 1996–2025 (breakpoint GLMM)" = mod_exp_1996_2025_3day,
+                    "Maternal age, 1996–2025 (segmented GLMM)" = mod_age_1996_2025_3day,
+                    "Pupping experience, 1996–2025 (segmented GLMM)" = mod_exp_1996_2025_3day,
                     "Maternal age, 2016–2023 (GLMM)" = mod_age_2016_2023_3day,
                     "Pupping experience, 2016–2023 (GLMM)" = mod_exp_2016_2023_3day)
 
@@ -1204,7 +1232,185 @@ sensitivity_table_3day_ft
 # 6) Save final table
 save_as_docx(sensitivity_table_3day_ft, path = here("TablesFigures", "Table_S1_3day_birth_date_sensitivity.docx"))
 
-#### Table S2 (age threshold comparison) ####
+#### Table S2: Weaning mass sensitivity analysis (< 31 days post-weaning) ####
+
+model_variables_31day <- read_csv(here("IntermediateData", "MOA_data_pull_31day.csv"), show_col_types = FALSE) %>%
+  mutate(sex_fct = factor(sex),
+         animalID_fct = factor(animalID),
+         season_fct = factor(season))
+
+mod_wean_mass_31day <- lmerTest::lmer(Wt_wean_corrected ~ MOA_proportion + age + sex_fct + (1 | season_fct) + (1 | animalID_fct),
+                                      data = model_variables_31day); summary(mod_wean_mass_31day)
+fixef(mod_wean_mass_31day)["MOA_proportion"] * 0.1 #effect of a 10% increase in MOA on pup mass
+ranef(mod_wean_mass_31day) #random effects for animalID and season
+simulateResiduals(mod_wean_mass_31day, plot = TRUE) #plot residuals
+check_collinearity(mod_wean_mass_31day) #check predictor VIFs
+confint(mod_wean_mass_31day, method = "Wald")
+
+# 1) store model
+models_31day <- list("Weaning mass (within 31 days post-weaning)" = mod_wean_mass_31day)
+
+# 2) predictor labels
+predictor_labels_31day <- c("(Intercept)" = "Intercept",
+                            "MOA_proportion" = "Mother-offspring association",
+                            "age" = "Maternal age",
+                            "days_post_wean" = "Days post-weaning")
+
+# 3) extract model outputs
+sensitivity_table_31day <- imap_dfr(models_31day, function(model, model_name) {
+  
+  fixed_tbl <- tidy(model, effects = "fixed") %>%
+    transmute(Model = model_name,
+              Predictor = recode(term, !!!predictor_labels_31day, .default = term),
+              Estimate = sprintf("%.3f", estimate),
+              SE = sprintf("%.3f", std.error),
+              Z = sprintf("%.3f", statistic),
+              "P-value" = case_when(is.na(p.value) ~ "",
+                                    p.value < 0.001 ~ "< 0.001",
+                                    TRUE ~ sprintf("%.4f", p.value)),
+              Variance = "",
+              "Std. Dev." = "")
+  
+  random_tbl <- tidy(model, effects = "ran_pars", scales = "sdcor") %>%
+    transmute(Model = model_name,
+              Predictor = paste0("Random effect: ",
+                                 recode(group,
+                                        animalID_fct = "AnimalID",
+                                        season_fct = "Year",
+                                        Residual = "Residual")),
+              Estimate = "",
+              SE = "",
+              Z = "",
+              "P-value" = "",
+              Variance = sprintf("%.3f", estimate^2),
+              "Std. Dev." = sprintf("%.3f", estimate))
+  
+  bind_rows(fixed_tbl, random_tbl)
+})
+
+# 4) make flextable
+sensitivity_table_31day_ft <- sensitivity_table_31day %>%
+  flextable() %>%
+  merge_v(j = "Model") %>%
+  valign(j = "Model", valign = "top", part = "body") %>%
+  align(align = "center", part = "all") %>%
+  bold(j = "Model", part = "body") %>%
+  autofit()
+
+sensitivity_table_31day_ft
+
+# 5) save final table
+save_as_docx(sensitivity_table_31day_ft,
+             path = here("TablesFigures", "Table_S2_31day_postweaning_sensitivity.docx"))
+
+#### Table S3: AIC comparison of MOA models with and without pup sex ####
+
+# Full dataset (1996–2025), restricted to known pup sex
+model_variables_sex <- model_variables %>%
+  filter(!is.na(sex)) %>%
+  mutate(sex_fct = as.factor(sex)) %>%
+  droplevels()
+
+# Environmental subset (2016–2023), restricted to known pup sex
+model_variables_2016_2023_sex <- model_variables_2016_2023 %>%
+  filter(!is.na(sex)) %>%
+  mutate(sex_fct = as.factor(sex)) %>%
+  droplevels()
+
+### Model 2a: Age breakpoint, with pup sex ###
+
+mod_age_1996_2025_sex <- glmer(MOA_proportion ~ age_cat : age10 + sex_fct + (1 | animalID_fct) + (1 | season_fct),
+                               weights = total_resights,
+                               family = binomial(link = "logit"),
+                               control = glmerControl(optimizer = "bobyqa"),
+                               data = model_variables_sex); summary(mod_age_1996_2025_sex)
+
+ranef(mod_age_1996_2025_sex)
+exp(fixef(mod_age_1996_2025_sex))
+simulateResiduals(mod_age_1996_2025_sex, plot = TRUE)
+
+### Model 2b: Age, density, extreme events, with pup sex ###
+
+mod_age_2016_2023_sex <- glmer(MOA_proportion ~ age + avg_density + n_extreme_both + sex_fct + (1 | animalID_fct) + (1 | season_fct),
+                               weights = total_resights,
+                               family = binomial(link = "logit"),
+                               control = glmerControl(optimizer = "bobyqa"),
+                               data = model_variables_2016_2023_sex); summary(mod_age_2016_2023_sex)
+ranef(mod_age_2016_2023_sex)
+exp(fixef(mod_age_2016_2023_sex))
+simulateResiduals(mod_age_2016_2023_sex, plot = TRUE)
+check_collinearity(mod_age_2016_2023_sex)
+
+### Model 3a: Experience breakpoint, with pup sex ###
+
+mod_exp_1996_2025_sex <- glmer(MOA_proportion ~ experience_cat : exp10 + sex_fct + (1 | animalID_fct) + (1 | season_fct),
+                               weights = total_resights,
+                               family = binomial(link = "logit"),
+                               control = glmerControl(optimizer = "bobyqa"),
+                               data = model_variables_sex); summary(mod_exp_1996_2025_sex)
+ranef(mod_exp_1996_2025_sex)
+exp(fixef(mod_exp_1996_2025_sex))
+simulateResiduals(mod_exp_1996_2025_sex, plot = TRUE)
+
+### Model 3b: Experience, density, extreme events, with pup sex ###
+
+mod_exp_2016_2023_sex <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_extreme_both + sex_fct + (1 | animalID_fct) + (1 | season_fct),
+                               weights = total_resights,
+                               family = binomial(link = "logit"),
+                               control = glmerControl(optimizer = "bobyqa"),
+                               data = model_variables_2016_2023_sex); summary(mod_exp_2016_2023_sex)
+ranef(mod_exp_2016_2023_sex)
+exp(fixef(mod_exp_2016_2023_sex))
+simulateResiduals(mod_exp_2016_2023_sex, plot = TRUE)
+check_collinearity(mod_exp_2016_2023_sex)
+
+# 1) refit original models using only observations with known pup sex
+mod_age_1996_2025_no_sex <- update(mod_age_1996_2025_sex, . ~ . - sex_fct)
+mod_age_2016_2023_no_sex <- update(mod_age_2016_2023_sex, . ~ . - sex_fct)
+mod_exp_1996_2025_no_sex <- update(mod_exp_1996_2025_sex, . ~ . - sex_fct)
+mod_exp_2016_2023_no_sex <- update(mod_exp_2016_2023_sex, . ~ . - sex_fct)
+
+# 2) store model pairs
+models_sex_comparison <- list("Maternal age, 1996–2025 (segmented GLMM)" = list(without = mod_age_1996_2025_no_sex, with = mod_age_1996_2025_sex),
+                              "Maternal age, 2016–2023 (GLMM)" = list(without = mod_age_2016_2023_no_sex, with = mod_age_2016_2023_sex),
+                              "Pupping experience, 1996–2025 (segmented GLMM)" = list(without = mod_exp_1996_2025_no_sex, with = mod_exp_1996_2025_sex),
+                              "Pupping experience, 2016–2023 (GLMM)" = list(without = mod_exp_2016_2023_no_sex, with = mod_exp_2016_2023_sex))
+
+# 3) calculate AIC differences and pup sex significance
+AIC_comparison_sex <- imap_dfr(models_sex_comparison, function(models, model_name) {
+  aic_without <- AIC(models$without)
+  aic_with <- AIC(models$with)
+  
+  sex_effect <- broom.mixed::tidy(models$with, effects = "fixed") %>%
+    filter(grepl("^sex_fct", term))
+  
+  tibble(Model = model_name,
+         N = nobs(models$with),
+         "AIC without sex" = round(aic_without, 2),
+         "AIC with sex" = round(aic_with, 2),
+         "ΔAIC" = round(aic_with - aic_without, 2),
+         "Sex estimate" = sprintf("%.3f", sex_effect$estimate),
+         "Sex SE" = sprintf("%.3f", sex_effect$std.error),
+         "Sex p-value" = case_when(is.na(sex_effect$p.value) ~ "NA",
+                                   sex_effect$p.value < 0.001 ~ "< 0.001",
+                                   TRUE ~ sprintf("%.4f", sex_effect$p.value)))
+})
+
+AIC_comparison_sex
+
+# 4) make flextable
+AIC_comparison_sex_ft <- AIC_comparison_sex %>%
+  flextable() %>%
+  align(align = "center", part = "all") %>%
+  autofit()
+
+AIC_comparison_sex_ft
+
+# 5) save table
+save_as_docx(AIC_comparison_sex_ft,
+             path = here("TablesFigures", "Table_S3_AIC_pup_sex_comparison.docx"))
+
+#### Table S4 (age threshold comparison) ####
 
 # 1) test all possible thresholds
 age_cutoff <- 5:14
@@ -1257,7 +1463,7 @@ age_threshold_comparison_ft <- flextable(age_threshold_comparison_tbl) %>%
 
 save_as_docx(age_threshold_comparison_ft, path = here("TablesFigures", "AIC_Age_Threshold_Comparison.docx"))
 
-#### Table S3 (age linear vs. quadratic vs. breakpoint, 1996-2025) ####
+#### Table S5 (age linear vs. quadratic vs. breakpoint, 1996-2025) ####
 
 #all use age10 for consistency and to improve convergence
 
@@ -1316,7 +1522,7 @@ aic_table_age_1996_2025 <- flextable(aic_table_age_1996_2025) %>%
 #save final table
 save_as_docx(aic_table_age_1996_2025, path = here("TablesFigures", "2016_2023_Age_Predictor_Comparison.docx"))
 
-#### Table S4 (experience linear vs. quadratic vs. breakpoint, 1996-2025) ####
+#### Table S6 (experience linear vs. quadratic vs. breakpoint, 1996-2025) ####
 
 ### threshold ###
 
@@ -1375,7 +1581,7 @@ aic_table_exp_1996_2025 <- flextable(aic_table_exp_1996_2025) %>%
 #save final table
 save_as_docx(aic_table_exp_1996_2025, path = here("TablesFigures", "1996_2025_Experience_Predictor_Comparison.docx"))
 
-#### Table S5 (experience threshold comparison) ####
+#### Table S7 (experience threshold comparison) ####
 
 # 1) test all possible experience thresholds
 exp_cutoff <- 1:11
@@ -1427,7 +1633,7 @@ exp_threshold_comparison_ft <- flextable(exp_threshold_comparison_tbl) %>%
 
 save_as_docx(exp_threshold_comparison_ft, path = here("TablesFigures", "AIC_Experience_Threshold_Comparison.docx"))
 
-#### Table S6 (age linear vs. quadratic vs. breakpoint, 2016-2023) ####
+#### Table S8 (age linear vs. quadratic vs. breakpoint, 2016-2023) ####
 
 ### threshold ###
 
@@ -1484,7 +1690,7 @@ aic_table_age_2016_2023 <- flextable(aic_table_age_2016_2023) %>%
 #save final table
 save_as_docx(aic_table_age_2016_2023, path = here("TablesFigures", "2016_2023_Age_Predictor_Comparison.docx"))
 
-############ Table S7 (experience linear vs. quadratic vs. breakpoint, 2016-2023) ##################
+############ Table S9 (experience linear vs. quadratic vs. breakpoint, 2016-2023) ##################
 
 ### threshold ###
 
@@ -1541,7 +1747,115 @@ aic_table_exp_2016_2023 <- flextable(aic_table_exp_2016_2023) %>%
 #save final table
 save_as_docx(aic_table_exp_2016_2023, path = here("TablesFigures", "2016_2023_Experience_Predictor_Comparison.docx"))
 
-#### Tables S8-S12 (model outputs) ####
+#### Table S10: Models removing cases of pup mortality or permanent separation ####
+
+# 1) set thresholds
+age_thresh <- 8
+exp_thresh <- 5
+
+# 2) prepare dataset
+model_variables_no_mortality <- model_variables_no_mortality %>%
+  mutate(age_cat = factor(ifelse(age < age_thresh, "Young", "Old"), levels = c("Young", "Old"))) %>%
+  mutate(age10 = (age - age_thresh) / 10) %>%
+  mutate(experience_cat = factor(ifelse(pupping_exp < exp_thresh, "Inexperienced", "Experienced"), levels = c("Inexperienced", "Experienced"))) %>%
+  mutate(exp10 = (pupping_exp - exp_thresh) / 10) %>%
+  mutate(animalID_fct = factor(animalID), season_fct = factor(season))
+
+# make subset dataframe for 2016-2023 models
+model_variables_no_mortality_2016_2023 <- model_variables_no_mortality %>%
+  filter(season >= 2016, season <= 2023, !is.na(n_extreme_both), !is.na(avg_density)) %>%
+  mutate(season_fct = droplevels(season_fct))
+
+# 3) refit models using possible mortality sensitivity dataset
+mod_age_1996_2025_no_mortality <- glmer(MOA_proportion ~ age_cat : age10 + (1 | animalID_fct) + (1 | season_fct),
+                                        weights = total_resights,
+                                        family = binomial(link = "logit"),
+                                        control = glmerControl(optimizer = "bobyqa"),
+                                        data = model_variables_no_mortality)
+
+mod_age_2016_2023_no_mortality <- glmer(MOA_proportion ~ age + avg_density + n_extreme_both + (1 | animalID_fct) + (1 | season_fct),
+                                        weights = total_resights,
+                                        family = binomial(link = "logit"),
+                                        control = glmerControl(optimizer = "bobyqa"),
+                                        data = model_variables_no_mortality_2016_2023)
+
+mod_exp_1996_2025_no_mortality <- glmer(MOA_proportion ~ experience_cat : exp10 + (1 | animalID_fct) + (1 | season_fct),
+                                        weights = total_resights,
+                                        family = binomial(link = "logit"),
+                                        control = glmerControl(optimizer = "bobyqa"),
+                                        data = model_variables_no_mortality)
+
+mod_exp_2016_2023_no_mortality <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_extreme_both + (1 | animalID_fct) + (1 | season_fct),
+                                        weights = total_resights,
+                                        family = binomial(link = "logit"),
+                                        control = glmerControl(optimizer = "bobyqa"),
+                                        data = model_variables_no_mortality_2016_2023)
+
+# 4) store models
+models_no_mortality <- list("Maternal age, 1996–2025 (segmented GLMM)" = mod_age_1996_2025_no_mortality,
+                            "Pupping experience, 1996–2025 (segmented GLMM)" = mod_exp_1996_2025_no_mortality,
+                            "Maternal age, 2016–2023 (GLMM)" = mod_age_2016_2023_no_mortality,
+                            "Pupping experience, 2016–2023 (GLMM)" = mod_exp_2016_2023_no_mortality)
+
+# 5) predictor labels
+predictor_labels_no_mortality <- c("(Intercept)" = "Intercept",
+                                   "age" = "Maternal age",
+                                   "age_catYoung:age10" = "Maternal age : Pre-threshold (< 8 years)",
+                                   "age_catOld:age10" = "Maternal age : Post-threshold (≥ 8 years)",
+                                   "pupping_exp" = "Previous pupping experience",
+                                   "experience_catInexperienced:exp10" = "Previous pupping experience : Pre-threshold (< 5 previous pups)",
+                                   "experience_catExperienced:exp10" = "Previous pupping experience : Post-threshold (≥ 5 previous pups)",
+                                   "avg_density" = "Seal density",
+                                   "n_extreme_both" = "Number of extreme wave and tide events")
+
+# 6) extract all model outputs using same logic as make_mod_flextable
+sensitivity_table_no_mortality <- imap_dfr(models_no_mortality, function(model, model_name) {
+  
+  fixed_tbl <- tidy(model, effects = "fixed") %>%
+    transmute(Model = model_name,
+              Predictor = recode(term, !!!predictor_labels_no_mortality, .default = term),
+              Estimate = sprintf("%.3f", estimate),
+              SE = sprintf("%.3f", std.error),
+              Z = sprintf("%.3f", statistic),
+              "P-value" = case_when(is.na(p.value) ~ "",
+                                    p.value < 0.001 ~ "< 0.001",
+                                    TRUE ~ sprintf("%.4f", p.value)),
+              Variance = "",
+              "Std. Dev." = "")
+  
+  random_tbl <- tidy(model, effects = "ran_pars", scales = "sdcor") %>%
+    transmute(Model = model_name,
+              Predictor = paste0("Random effect: ",
+                                 recode(group,
+                                        animalID_fct = "AnimalID",
+                                        season_fct = "Year",
+                                        Residual = "Residual")),
+              Estimate = "",
+              SE = "",
+              Z = "",
+              "P-value" = "",
+              Variance = sprintf("%.3f", estimate^2),
+              "Std. Dev." = sprintf("%.3f", estimate))
+  
+  bind_rows(fixed_tbl, random_tbl)
+})
+
+# 7) make combined flextable
+sensitivity_table_no_mortality_ft <- sensitivity_table_no_mortality %>%
+  flextable() %>%
+  merge_v(j = "Model") %>%
+  valign(j = "Model", valign = "top", part = "body") %>%
+  align(align = "center", part = "all") %>%
+  bold(j = "Model", part = "body") %>%
+  autofit()
+
+sensitivity_table_no_mortality_ft
+
+# 8) save final table
+save_as_docx(sensitivity_table_no_mortality_ft,
+             path = here("TablesFigures", "Table_S10_possible_mortality_sensitivity.docx"))
+
+#### Tables S11-S15 (model outputs) ####
 
 # 1) model output table function
 make_mod_flextable <- function(model,
@@ -1634,9 +1948,9 @@ make_mod_flextable(mod_exp_2016_2023,
 #### Figure S1 (DHARMa plot residuals) ####
 
 models <- list("a. Weaning mass LMM" = mod_wean_mass,
-               "b. Age breakpoint GLMM (1996–2025)" = mod_age_1996_2025,
+               "b. Age segmented GLMM (1996–2025)" = mod_age_1996_2025,
                "c. Age GLMM (2016–2023)" = mod_age_2016_2023,
-               "d. Experience breakpoint GLMM (1996–2025)" = mod_exp_1996_2025,
+               "d. Experience segmented GLMM (1996–2025)" = mod_exp_1996_2025,
                "e. Experience GLMM (2016–2023)" = mod_exp_2016_2023)
 
 # Simulate residuals
@@ -1922,150 +2236,3 @@ plot_n_extreme_jitter <- ggplot() +
        y = "Mother-offspring association"); plot_n_extreme_jitter
 
 ggsave(here("TablesFigures", "FigureS6.png"), plot_n_extreme_jitter, width = 12, height = 8, dpi = 800)
-
-
-# SENSITIVITY ANALYSES (to address comments) ------------------------------------
-
-#### Weaning mass sensitivity to back-correction method ####
-
-## use the raw recorded wean weight, but account for the days between weighing and weaning in the model (days_post_wean)
-
-#fit linear model for wean mass, with days between weighing ad weaning as a fixed effect
-mod_wean_mass_sensitivity <- lmerTest::lmer(Wt ~ MOA_proportion + age + as.factor(sex) + days_post_wean + (1 | season_fct) + (1 | animalID_fct),
-                                data = model_variables); summary(mod_wean_mass_sensitivity)
-fixef(mod_wean_mass_sensitivity)["MOA_proportion"] * 0.1
-ranef(mod_wean_mass_sensitivity) #random effect variance for each animalID and season
-simulateResiduals(mod_wean_mass_sensitivity, plot = TRUE) #plot residuals
-check_collinearity(mod_wean_mass_sensitivity) #check predictor VIFs
-
-#### Pup sex in MOA GLMMs ####
-
-# Full dataset (1996–2025), restricted to known pup sex
-model_variables_sex <- model_variables %>%
-  filter(!is.na(sex)) %>%
-  mutate(sex_fct = as.factor(sex)) %>%
-  droplevels()
-
-# Environmental subset (2016–2023), restricted to known pup sex
-model_variables_2016_2023_sex <- model_variables_2016_2023 %>%
-  filter(!is.na(sex)) %>%
-  mutate(sex_fct = as.factor(sex)) %>%
-  droplevels()
-
-### Model 2a: Age breakpoint, with pup sex ###
-
-mod_age_1996_2025_sex <- glmer(MOA_proportion ~ age_cat : age10 + sex_fct + (1 | animalID_fct) + (1 | season_fct),
-                               weights = total_resights,
-                               family = binomial(link = "logit"),
-                               control = glmerControl(optimizer = "bobyqa"),
-                               data = model_variables_sex); summary(mod_age_1996_2025_sex)
-
-ranef(mod_age_1996_2025_sex)
-exp(fixef(mod_age_1996_2025_sex))
-simulateResiduals(mod_age_1996_2025_sex, plot = TRUE)
-
-### Model 2b: Age, density, extreme events, with pup sex ###
-
-mod_age_2016_2023_sex <- glmer(MOA_proportion ~ age + avg_density + n_extreme_both + sex_fct + (1 | animalID_fct) + (1 | season_fct),
-                               weights = total_resights,
-                               family = binomial(link = "logit"),
-                               control = glmerControl(optimizer = "bobyqa"),
-                               data = model_variables_2016_2023_sex); summary(mod_age_2016_2023_sex)
-ranef(mod_age_2016_2023_sex)
-exp(fixef(mod_age_2016_2023_sex))
-simulateResiduals(mod_age_2016_2023_sex, plot = TRUE)
-check_collinearity(mod_age_2016_2023_sex)
-
-### Model 3a: Experience breakpoint, with pup sex ###
-
-mod_exp_1996_2025_sex <- glmer(MOA_proportion ~ experience_cat : exp10 + sex_fct + (1 | animalID_fct) + (1 | season_fct),
-                               weights = total_resights,
-                               family = binomial(link = "logit"),
-                               control = glmerControl(optimizer = "bobyqa"),
-                               data = model_variables_sex); summary(mod_exp_1996_2025_sex)
-ranef(mod_exp_1996_2025_sex)
-exp(fixef(mod_exp_1996_2025_sex))
-simulateResiduals(mod_exp_1996_2025_sex, plot = TRUE)
-
-### Model 3b: Experience, density, extreme events, with pup sex ###
-
-mod_exp_2016_2023_sex <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_extreme_both + sex_fct + (1 | animalID_fct) + (1 | season_fct),
-                               weights = total_resights,
-                               family = binomial(link = "logit"),
-                               control = glmerControl(optimizer = "bobyqa"),
-                               data = model_variables_2016_2023_sex); summary(mod_exp_2016_2023_sex)
-ranef(mod_exp_2016_2023_sex)
-exp(fixef(mod_exp_2016_2023_sex))
-simulateResiduals(mod_exp_2016_2023_sex, plot = TRUE)
-check_collinearity(mod_exp_2016_2023_sex)
-
-#### Models removing cases of pup mortality or permanent separation ####
-
-model_variables_no_mortality <- read_csv(here("IntermediateData", "MOA_data_pull_no_terminal_separation.csv"), show_col_types = FALSE)
-
-##Setting age threshold and experience threshold (see Tables S2 and S5)
-age_thresh <- 8
-
-exp_thresh <- 5
-
-##Setting thresholds in data
-model_variables_no_mortality <- model_variables_no_mortality %>%
-  mutate(age_cat = factor(ifelse(age < age_thresh, "Young", "Old"),
-                          levels = c("Young", "Old"))) %>%
-  mutate(age10 = (age - age_thresh) / 10) %>% #scaled numeric version of age centered at the threshold
-  mutate(experience_cat = factor(ifelse(pupping_exp < exp_thresh, "Inexperienced", "Experienced"),
-                                 levels = c("Inexperienced", "Experienced"))) %>%
-  mutate(exp10 = (pupping_exp - exp_thresh) / 10) %>% #scaled numeric version of previous pupping experience centered at the threshold
-  mutate(animalID_fct = factor(animalID), #animalID factor
-         season_fct = factor(season)) #season factor
-
-### Model 2a: Age breakpoint, excluding possible mortality ###
-
-mod_age_1996_2025_no_mortality <- glmer(MOA_proportion ~ age_cat : age10 + (1 | animalID_fct) + (1 | season_fct),
-                                        weights = total_resights,
-                                        family = binomial(link = "logit"),
-                                        control = glmerControl(optimizer = "bobyqa"),
-                                        data = model_variables_no_mortality); summary(mod_age_1996_2025_no_mortality)
-
-ranef(mod_age_1996_2025_no_mortality)
-exp(fixef(mod_age_1996_2025_no_mortality))
-simulateResiduals(mod_age_1996_2025_no_mortality, plot = TRUE)
-
-### Model 2b: Age, density, extreme events, excluding possible mortality ###
-
-mod_age_2016_2023_no_mortality <- glmer(MOA_proportion ~ age + avg_density + n_extreme_both + (1 | animalID_fct) + (1 | season_fct),
-                                        weights = total_resights,
-                                        family = binomial(link = "logit"),
-                                        control = glmerControl(optimizer = "bobyqa"),
-                                        data = model_variables_no_mortality); summary(mod_age_2016_2023_no_mortality)
-
-ranef(mod_age_2016_2023_no_mortality)
-exp(fixef(mod_age_2016_2023_no_mortality))
-simulateResiduals(mod_age_2016_2023_no_mortality, plot = TRUE)
-check_collinearity(mod_age_2016_2023_no_mortality)
-
-### Model 3a: Experience breakpoint, excluding possible mortality ###
-
-mod_exp_1996_2025_no_mortality <- glmer(MOA_proportion ~ experience_cat : exp10 + (1 | animalID_fct) + (1 | season_fct),
-                                        weights = total_resights,
-                                        family = binomial(link = "logit"),
-                                        control = glmerControl(optimizer = "bobyqa"),
-                                        data = model_variables_no_mortality); summary(mod_exp_1996_2025_no_mortality)
-
-ranef(mod_exp_1996_2025_no_mortality)
-exp(fixef(mod_exp_1996_2025_no_mortality))
-simulateResiduals(mod_exp_1996_2025_no_mortality, plot = TRUE)
-
-### Model 3b: Experience, density, extreme events, excluding possible mortality ###
-
-mod_exp_2016_2023_no_mortality <- glmer(MOA_proportion ~ pupping_exp + avg_density + n_extreme_both + (1 | animalID_fct) + (1 | season_fct),
-                                        weights = total_resights,
-                                        family = binomial(link = "logit"),
-                                        control = glmerControl(optimizer = "bobyqa"),
-                                        data = model_variables_no_mortality); summary(mod_exp_2016_2023_no_mortality)
-
-ranef(mod_exp_2016_2023_no_mortality)
-exp(fixef(mod_exp_2016_2023_no_mortality))
-simulateResiduals(mod_exp_2016_2023_no_mortality, plot = TRUE)
-check_collinearity(mod_exp_2016_2023_no_mortality)
-
