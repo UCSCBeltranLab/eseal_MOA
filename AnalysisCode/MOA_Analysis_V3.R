@@ -17,6 +17,7 @@ lapply(
     # plotting
     "ggthemes",
     "ggeffects",
+    "marginaleffects",
     "cowplot",
     "viridis",
     "ggtext",
@@ -414,8 +415,11 @@ model_variables_wean <- model_variables %>%
   filter(!is.na(Wt_wean_corrected))
 
 # 1) Predicted effect of mother-offspring association on wean mass
-pred_wean_mass <- ggpredict(mod_wean_mass,
-                            terms = "MOA_proportion [all]")
+pred_wean_mass <- ggeffects::predict_response(mod_wean_mass,
+                                              terms = "MOA_proportion [all]",
+                                              margin = "empirical",
+                                              type = "fixed",
+                                              ci_level = 0.95)
 
 # 2) Plot model predictions
 plot_wean <- ggplot() +
